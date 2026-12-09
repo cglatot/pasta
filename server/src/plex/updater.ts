@@ -548,13 +548,74 @@ export const executeServerBatchUpdate = async (params: {
         }
     } else if (scope === 'library') {
         const lib = targetItem as PlexLibrary;
-        leafItems = await getPmsLibraryItemsPaginated(
-            serverUrl,
-            lib.key,
-            clientIdentifier,
-            primaryFetchToken,
-            lib.type === 'show' ? { type: 4 } : undefined
-        );
+        let lastFetchEmit = 0;
+        const itemLabel = lib.type === 'movie' ? 'movies' : 'episodes';
+
+        onProgress({
+            jobId,
+            total: 0,
+            current: 0,
+            success: 0,
+            failed: 0,
+            isProcessing: true,
+            statusMessage: `Fetching library ${itemLabel}...`,
+            results: [],
+            itemType: lib.type === 'movie' ? 'movie' : 'episode',
+            targetUsersSummary,
+        });
+
+        try {
+            leafItems = await getPmsLibraryItemsPaginated(
+                serverUrl,
+                lib.key,
+                clientIdentifier,
+                primaryFetchToken,
+                lib.type === 'show' ? { type: 4 } : undefined,
+                {
+                    signal,
+                    onProgress: (loaded, totalCount) => {
+                        const now = Date.now();
+                        const isComplete = totalCount !== undefined && loaded >= totalCount;
+                        if (!isComplete && now - lastFetchEmit < 250) return;
+                        lastFetchEmit = now;
+
+                        onProgress({
+                            jobId,
+                            total: totalCount ?? 0,
+                            current: loaded,
+                            success: 0,
+                            failed: 0,
+                            isProcessing: true,
+                            statusMessage:
+                                totalCount !== undefined
+                                    ? `Fetching library ${itemLabel}: ${loaded.toLocaleString()} / ${totalCount.toLocaleString()}...`
+                                    : `Fetching library ${itemLabel}: ${loaded.toLocaleString()} loaded...`,
+                            results: [],
+                            itemType: lib.type === 'movie' ? 'movie' : 'episode',
+                            targetUsersSummary,
+                        });
+                    },
+                }
+            );
+        } catch (err) {
+            if (signal.aborted) {
+                const cancelledState: DetailedProgressState = {
+                    jobId,
+                    total: 0,
+                    current: 0,
+                    success: 0,
+                    failed: 0,
+                    isProcessing: false,
+                    statusMessage: 'Cancelled by user.',
+                    results: [],
+                    itemType: lib.type === 'movie' ? 'movie' : 'episode',
+                    targetUsersSummary,
+                };
+                onProgress(cancelledState);
+                return cancelledState;
+            }
+            throw err;
+        }
     }
 
     const total = leafItems.length;

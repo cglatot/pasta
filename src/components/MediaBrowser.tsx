@@ -53,10 +53,13 @@ export const MediaBrowser: React.FC = () => {
         episodes,
         selectedEpisode,
         loading,
+        isLoadingLibraryItems,
+        libraryLoadProgress,
         error,
         isConnectionError,
         isReconnecting,
         handleRetryConnection,
+        retryFailedQuery,
         selectLibrary,
         selectShow,
         selectSeason,
@@ -286,6 +289,16 @@ export const MediaBrowser: React.FC = () => {
         if (isReconnecting) return 'Reconnecting to server...';
         if (!selectedLibrary) return 'Loading libraries...';
         if (browseMode === 'collections' && !selectedShow) return 'Loading collections...';
+        if (isLoadingLibraryItems) {
+            const label = selectedLibrary.type === 'movie' ? 'movies' : 'shows';
+            if (libraryLoadProgress && libraryLoadProgress.loaded > 0) {
+                if (libraryLoadProgress.total !== undefined && libraryLoadProgress.total > 0) {
+                    return `Loading ${label}... (${libraryLoadProgress.loaded.toLocaleString()} / ${libraryLoadProgress.total.toLocaleString()})`;
+                }
+                return `Loading ${label}... (${libraryLoadProgress.loaded.toLocaleString()} loaded)`;
+            }
+            return `Loading ${label}...`;
+        }
         if (!selectedShow && selectedLibrary.type !== 'movie') return 'Loading shows...';
         if (selectedLibrary.type === 'movie') return 'Loading movies...';
         if (!selectedSeason) return 'Loading seasons...';
@@ -429,7 +442,11 @@ export const MediaBrowser: React.FC = () => {
     return (
         <div className="container-fluid">
             {loading && (
-                <LoadingOverlay message={getLoadingMessage()} onChangeServer={clearServer} />
+                <LoadingOverlay
+                    message={getLoadingMessage()}
+                    progress={isLoadingLibraryItems ? libraryLoadProgress : null}
+                    onChangeServer={clearServer}
+                />
             )}
             <NoticeModal
                 show={Boolean(batchNotice || uiNotice)}
@@ -458,7 +475,9 @@ export const MediaBrowser: React.FC = () => {
                 />
             </Suspense>
 
-            {error && !isConnectionError && <ErrorMessage message={error} />}
+            {error && !isConnectionError && (
+                <ErrorMessage message={error} onRetry={retryFailedQuery} />
+            )}
 
             <WarningModal
                 show={showWarning}

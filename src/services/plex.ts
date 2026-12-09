@@ -1,4 +1,9 @@
 import type { PlexMediaContainer, PlexResource, PlexUser, PlexLibrary, PlexMetadata, PlexHomeUser } from '../types/plex';
+import {
+    DEFAULT_REQUEST_TIMEOUT_SECONDS,
+    LIBRARY_ITEMS_PAGE_SIZE,
+    type LibraryLoadProgressCallback,
+} from '../shared/pagination';
 
 const PLEX_TV_URL = 'https://plex.tv/api/v2';
 
@@ -25,6 +30,13 @@ export class PlexHttpError extends Error {
 
 /** True if the error came from a request being cancelled (not from a timeout or network failure). */
 export const isAbortError = (e: unknown) => e instanceof DOMException && e.name === 'AbortError';
+
+/** True if the error came from a request timeout (either Client Mode DOMException or Server Mode message). */
+export const isTimeoutError = (e: unknown): boolean => {
+    if (e instanceof DOMException && e.name === 'TimeoutError') return true;
+    if (e instanceof Error && /timed out/i.test(e.message)) return true;
+    return false;
+};
 
 interface PlexFetchOptions {
     method?: 'GET' | 'POST';
@@ -191,21 +203,88 @@ export const getLibraries = async (serverUrl: string, clientIdentifier: string, 
     return data.MediaContainer.Directory || [];
 };
 
+export interface GetLibraryItemsOptions {
+    pageSize?: number;
+    timeout?: number;
+    signal?: AbortSignal;
+    onProgress?: LibraryLoadProgressCallback;
+}
+
+/**
+ * Fetches all items in a Plex library section using paginated requests
+ * (`X-Plex-Container-Start` / `X-Plex-Container-Size`) so large libraries
+ * do not time out on a single giant `/all` response.
+ */
 export const getLibraryItems = async (
     serverUrl: string,
     libraryId: string,
     clientIdentifier: string,
     token: string,
-    params?: Record<string, string | number>
-) => {
-    const data = await plexFetch<PlexMediaContainer<PlexMetadata>>(`${serverUrl}/library/sections/${libraryId}/all`, {
-        params: {
-            ...params,
-            ...getPmsParams(clientIdentifier, token),
-        },
-        headers: getPmsHeaders(),
-    });
-    return data.MediaContainer.Metadata || [];
+    params?: Record<string, string | number>,
+    options: GetLibraryItemsOptions = {}
+): Promise<PlexMetadata[]> => {
+    const {
+        pageSize = LIBRARY_ITEMS_PAGE_SIZE,
+        timeout = DEFAULT_REQUEST_TIMEOUT_SECONDS * 1000,
+        signal,
+        onProgress,
+    } = options;
+
+    const allItems: PlexMetadata[] = [];
+    const seenKeys = new Set<string>();
+    let start = 0;
+
+    while (true) {
+        if (signal?.aborted) {
+            throw signal.reason instanceof DOMException
+                ? signal.reason
+                : new DOMException('Request aborted', 'AbortError');
+        }
+
+        const data = await plexFetch<PlexMediaContainer<PlexMetadata>>(
+            `${serverUrl}/library/sections/${libraryId}/all`,
+            {
+                params: {
+                    ...params,
+                    ...getPmsParams(clientIdentifier, token),
+                    'X-Plex-Container-Start': start,
+                    'X-Plex-Container-Size': pageSize,
+                },
+                headers: getPmsHeaders(),
+                timeout,
+                signal,
+            }
+        );
+
+        const page = data.MediaContainer?.Metadata || [];
+        const totalSize = data.MediaContainer?.totalSize;
+
+        if (page.length === 0) {
+            if (start === 0) {
+                onProgress?.(0, totalSize ?? 0);
+            }
+            break;
+        }
+
+        for (const item of page) {
+            if (!seenKeys.has(item.ratingKey)) {
+                seenKeys.add(item.ratingKey);
+                allItems.push(item);
+            }
+        }
+
+        start += page.length;
+        onProgress?.(allItems.length, totalSize);
+
+        if (totalSize !== undefined && start >= totalSize) {
+            break;
+        }
+        if (page.length < pageSize) {
+            break;
+        }
+    }
+
+    return allItems;
 };
 
 export const getLibraryCollections = async (

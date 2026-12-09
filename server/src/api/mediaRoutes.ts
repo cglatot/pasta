@@ -2,10 +2,12 @@ import {
     getPmsCollectionChildren,
     getPmsLibraries,
     getPmsLibraryCollections,
+    getPmsLibraryItemsPage,
     getPmsLibraryItemsPaginated,
     getPmsMetadata,
     getPmsMetadataChildren,
 } from '../plex/client.ts';
+import { LIBRARY_ITEMS_PAGE_SIZE } from '../../../src/shared/pagination.ts';
 import { type ApiRouter, sendError, sendJson } from './httpServer.ts';
 import {
     resolveEffectiveServerUrl,
@@ -56,14 +58,56 @@ export const registerMediaRoutes = (router: ApiRouter): void => {
                 extraParams.type = Number.parseInt(query.type, 10) || query.type;
             }
 
-            const items = await getPmsLibraryItemsPaginated(
-                serverUrl,
-                libraryKey,
-                clientIdentifier,
-                token,
-                extraParams
-            );
-            sendJson(res, 200, items);
+            const parsedTimeout = query.timeoutMs ? Number.parseInt(query.timeoutMs, 10) : NaN;
+            const timeoutMs = Number.isFinite(parsedTimeout) && parsedTimeout > 0 ? parsedTimeout : undefined;
+
+            const controller = new AbortController();
+            const onResponseClose = () => {
+                if (!res.writableEnded) {
+                    controller.abort();
+                }
+            };
+            res.on('close', onResponseClose);
+
+            try {
+                if (query.start !== undefined || query.size !== undefined) {
+                    const parsedStart = query.start !== undefined ? Number.parseInt(query.start, 10) : 0;
+                    const parsedSize = query.size !== undefined ? Number.parseInt(query.size, 10) : LIBRARY_ITEMS_PAGE_SIZE;
+                    const start = Number.isFinite(parsedStart) && parsedStart >= 0 ? parsedStart : 0;
+                    const pageSize = Number.isFinite(parsedSize) && parsedSize > 0 ? parsedSize : LIBRARY_ITEMS_PAGE_SIZE;
+
+                    const pageResult = await getPmsLibraryItemsPage(
+                        serverUrl,
+                        libraryKey,
+                        clientIdentifier,
+                        token,
+                        {
+                            extraParams,
+                            start,
+                            pageSize,
+                            timeoutMs,
+                            signal: controller.signal,
+                        }
+                    );
+                    sendJson(res, 200, pageResult);
+                    return;
+                }
+
+                const items = await getPmsLibraryItemsPaginated(
+                    serverUrl,
+                    libraryKey,
+                    clientIdentifier,
+                    token,
+                    extraParams,
+                    {
+                        timeoutMs,
+                        signal: controller.signal,
+                    }
+                );
+                sendJson(res, 200, items);
+            } finally {
+                res.off('close', onResponseClose);
+            }
         }
     );
 

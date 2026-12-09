@@ -301,6 +301,7 @@ export const executeBatchClient = async (request: BatchUpdateRequest): Promise<v
         fetchChildrenCached,
         onInvalidateItem,
         signal,
+        timeoutMs,
     } = request;
 
     if (!ctx.serverUrl || !ctx.token) return;
@@ -413,23 +414,96 @@ export const executeBatchClient = async (request: BatchUpdateRequest): Promise<v
 
     if (scope === 'library') {
         const library = targetItem as PlexLibrary;
+        const itemLabel = library.type === 'movie' ? 'movies' : 'episodes';
+        const inferredItemType = library.type === 'movie' ? 'movie' : 'episode';
+        let lastFetchUpdate = 0;
+
         onProgress({
             total: 0,
             current: 0,
             success: 0,
             failed: 0,
             isProcessing: true,
-            statusMessage: 'Fetching library items...',
+            statusMessage: `Fetching library ${itemLabel}...`,
             results: [],
+            itemType: inferredItemType,
         });
 
+        const fetchOptions = {
+            signal,
+            timeout: timeoutMs,
+            onProgress: (loaded: number, totalCount?: number) => {
+                const now = Date.now();
+                const isComplete = totalCount !== undefined && loaded >= totalCount;
+                if (!isComplete && now - lastFetchUpdate < 200) return;
+                lastFetchUpdate = now;
+
+                onProgress({
+                    total: totalCount ?? 0,
+                    current: loaded,
+                    success: 0,
+                    failed: 0,
+                    isProcessing: true,
+                    statusMessage:
+                        totalCount !== undefined
+                            ? `Fetching library ${itemLabel}: ${loaded.toLocaleString()} / ${totalCount.toLocaleString()}...`
+                            : `Fetching library ${itemLabel}: ${loaded.toLocaleString()} loaded...`,
+                    results: [],
+                    itemType: inferredItemType,
+                });
+            },
+        };
+
         let episodes: PlexMetadata[] = [];
-        if (library.type === 'show') {
-            episodes = await getLibraryItems(ctx.serverUrl, library.key, ctx.clientIdentifier, ctx.token, {
-                type: 4,
+        try {
+            if (library.type === 'show') {
+                episodes = await getLibraryItems(
+                    ctx.serverUrl,
+                    library.key,
+                    ctx.clientIdentifier,
+                    ctx.token,
+                    { type: 4 },
+                    fetchOptions
+                );
+            } else if (library.type === 'movie') {
+                episodes = await getLibraryItems(
+                    ctx.serverUrl,
+                    library.key,
+                    ctx.clientIdentifier,
+                    ctx.token,
+                    undefined,
+                    fetchOptions
+                );
+            }
+        } catch (err) {
+            if (signal?.aborted) {
+                onProgress({
+                    total: 0,
+                    current: 0,
+                    success: 0,
+                    failed: 0,
+                    isProcessing: false,
+                    statusMessage: 'Cancelled by user.',
+                    results: [],
+                    itemType: inferredItemType,
+                });
+                return;
+            }
+            throw err;
+        }
+
+        if (signal?.aborted) {
+            onProgress({
+                total: 0,
+                current: 0,
+                success: 0,
+                failed: 0,
+                isProcessing: false,
+                statusMessage: 'Cancelled by user.',
+                results: [],
+                itemType: inferredItemType,
             });
-        } else if (library.type === 'movie') {
-            episodes = await getLibraryItems(ctx.serverUrl, library.key, ctx.clientIdentifier, ctx.token);
+            return;
         }
 
         if (episodes.length === 0) {

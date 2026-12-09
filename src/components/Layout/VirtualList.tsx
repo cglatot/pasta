@@ -13,6 +13,7 @@ interface VirtualListProps<T> {
     className?: string;
     style?: React.CSSProperties;
     overscan?: number;
+    getKey?: (item: T, index: number) => React.Key;
     children: (props: VirtualListRowProps<T>) => React.ReactNode;
 }
 
@@ -23,6 +24,7 @@ export function VirtualList<T>({
     className,
     style,
     overscan = 3,
+    getKey,
     children
 }: VirtualListProps<T>) {
     const containerRef = useRef<HTMLDivElement>(null);
@@ -70,7 +72,11 @@ export function VirtualList<T>({
             width: '100%',
             height: itemHeight
         };
-        visibleItems.push(children({ index: i, style: itemStyle, data: items[i] }));
+        visibleItems.push(
+            <React.Fragment key={getKey ? getKey(items[i], i) : i}>
+                {children({ index: i, style: itemStyle, data: items[i] })}
+            </React.Fragment>
+        );
     }
 
     return (

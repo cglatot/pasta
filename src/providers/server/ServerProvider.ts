@@ -6,6 +6,10 @@ import type {
     PlexUser,
 } from '../../shared/types/plex';
 import type { EpisodeResult } from '../../shared/types/batchTypes';
+import {
+    DEFAULT_REQUEST_TIMEOUT_SECONDS,
+    LIBRARY_ITEMS_PAGE_SIZE,
+} from '../../shared/pagination';
 import type { IPastaProvider, PastaUserRole } from '../types';
 
 export interface ServerSessionState {
@@ -33,9 +37,10 @@ export const apiFetch = async <T = unknown>(
         params?: Record<string, string | number | undefined>;
         body?: unknown;
         signal?: AbortSignal;
+        timeoutMs?: number;
     } = {}
 ): Promise<T> => {
-    const { method = 'GET', params, body, signal } = options;
+    const { method = 'GET', params, body, signal, timeoutMs } = options;
     const url = new URL(path, window.location.origin);
 
     if (params) {
@@ -46,23 +51,46 @@ export const apiFetch = async <T = unknown>(
         }
     }
 
-    const res = await fetch(url.toString(), {
-        method,
-        credentials: 'same-origin',
-        headers: body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
-        body: body !== undefined ? JSON.stringify(body) : undefined,
-        signal,
-    });
+    const controller = new AbortController();
+    const timer =
+        timeoutMs !== undefined
+            ? setTimeout(
+                  () => controller.abort(new DOMException('Request timed out', 'TimeoutError')),
+                  timeoutMs
+              )
+            : undefined;
+    const onExternalAbort = () =>
+        controller.abort(signal?.reason ?? new DOMException('Request aborted', 'AbortError'));
+    if (signal?.aborted) onExternalAbort();
+    signal?.addEventListener('abort', onExternalAbort, { once: true });
 
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-        const errMsg =
-            (data && typeof data === 'object' && 'error' in data && String(data.error)) ||
-            `Server API error (${res.status})`;
-        throw new Error(errMsg);
+    try {
+        const res = await fetch(url.toString(), {
+            method,
+            credentials: 'same-origin',
+            headers: body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
+            body: body !== undefined ? JSON.stringify(body) : undefined,
+            signal: controller.signal,
+        });
+
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+            const errMsg =
+                (data && typeof data === 'object' && 'error' in data && String(data.error)) ||
+                `Server API error (${res.status})`;
+            throw new Error(errMsg);
+        }
+
+        return data as T;
+    } catch (e) {
+        if (controller.signal.aborted && controller.signal.reason instanceof DOMException) {
+            throw controller.signal.reason;
+        }
+        throw e;
+    } finally {
+        if (timer !== undefined) clearTimeout(timer);
+        signal?.removeEventListener('abort', onExternalAbort);
     }
-
-    return data as T;
 };
 
 export const fetchServerSession = async (): Promise<ServerSessionState> => {
@@ -230,17 +258,70 @@ export const serverModeProvider: IPastaProvider = {
                 }
             );
         },
-        getLibraryItems: async (ctx, libraryKey, extraParams) => {
+        getLibraryItems: async (ctx, libraryKey, options) => {
             if (!ctx.machineIdentifier) return [];
-            return apiFetch<PlexMetadata[]>(
-                `/api/media/${encodeURIComponent(ctx.machineIdentifier)}/libraries/${encodeURIComponent(libraryKey)}/items`,
-                {
-                    params: {
-                        ...extraParams,
-                        clientIdentifier: ctx.clientIdentifier,
-                    },
+
+            const pageSize = LIBRARY_ITEMS_PAGE_SIZE;
+            const pmsTimeoutMs = options?.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_SECONDS * 1000;
+            const signal = options?.signal;
+            const onProgress = options?.onProgress;
+
+            const allItems: PlexMetadata[] = [];
+            const seenKeys = new Set<string>();
+            let start = 0;
+
+            while (true) {
+                if (signal?.aborted) {
+                    throw signal.reason instanceof DOMException
+                        ? signal.reason
+                        : new DOMException('Request aborted', 'AbortError');
                 }
-            );
+
+                const pageData = await apiFetch<{ items: PlexMetadata[]; totalSize?: number }>(
+                    `/api/media/${encodeURIComponent(ctx.machineIdentifier)}/libraries/${encodeURIComponent(libraryKey)}/items`,
+                    {
+                        params: {
+                            ...options?.extraParams,
+                            clientIdentifier: ctx.clientIdentifier,
+                            start,
+                            size: pageSize,
+                            timeoutMs: pmsTimeoutMs,
+                        },
+                        signal,
+                        // Give backend slightly more time to return a clean PMS timeout error before client aborts
+                        timeoutMs: pmsTimeoutMs + 5000,
+                    }
+                );
+
+                const page = pageData.items || [];
+                const totalSize = pageData.totalSize;
+
+                if (page.length === 0) {
+                    if (start === 0) {
+                        onProgress?.(0, totalSize ?? 0);
+                    }
+                    break;
+                }
+
+                for (const item of page) {
+                    if (!seenKeys.has(item.ratingKey)) {
+                        seenKeys.add(item.ratingKey);
+                        allItems.push(item);
+                    }
+                }
+
+                start += page.length;
+                onProgress?.(allItems.length, totalSize);
+
+                if (totalSize !== undefined && start >= totalSize) {
+                    break;
+                }
+                if (page.length < pageSize) {
+                    break;
+                }
+            }
+
+            return allItems;
         },
         getLibraryCollections: async (ctx, libraryKey) => {
             if (!ctx.machineIdentifier) return [];

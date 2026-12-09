@@ -1,5 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { usePastaProvider } from '../providers/PastaProvider';
+import { isAbortError, isTimeoutError } from '../services/plex';
+import type { LibraryLoadProgressCallback } from '../shared/pagination';
 
 // Query Keys
 export const plexKeys = {
@@ -52,7 +54,9 @@ export const useLibraryItems = (
     libraryId: string | undefined | null,
     clientIdentifier: string | null,
     token: string | null,
-    enabled: boolean = true
+    enabled: boolean = true,
+    timeout?: number,
+    onProgress?: LibraryLoadProgressCallback
 ) => {
     const provider = usePastaProvider();
     const serverKey = machineIdentifier || serverUrl;
@@ -62,7 +66,7 @@ export const useLibraryItems = (
 
     return useQuery({
         queryKey: plexKeys.libraryItems(serverKey, libraryId!),
-        queryFn: () =>
+        queryFn: ({ signal }) =>
             provider.media.getLibraryItems(
                 {
                     serverUrl,
@@ -70,9 +74,16 @@ export const useLibraryItems = (
                     clientIdentifier: clientIdentifier!,
                     token,
                 },
-                libraryId!
+                libraryId!,
+                {
+                    timeoutMs: timeout ? timeout * 1000 : undefined,
+                    signal,
+                    onProgress,
+                }
             ),
         enabled: isReady,
+        retry: (failureCount, error) =>
+            !isTimeoutError(error) && !isAbortError(error) && failureCount < 1,
         staleTime: 1000 * 60 * 5, // 5 minutes
         refetchOnWindowFocus: false,
     });

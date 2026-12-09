@@ -3,11 +3,12 @@ import { useLockBodyScroll } from '../../hooks/useLockBodyScroll';
 
 interface Props {
     message?: string;
+    progress?: { loaded: number; total?: number } | null;
     onChangeServer?: () => void;
     onCancel?: () => void;
 }
 
-export const LoadingOverlay: React.FC<Props> = ({ message, onChangeServer, onCancel }) => {
+export const LoadingOverlay: React.FC<Props> = ({ message, progress, onChangeServer, onCancel }) => {
     useLockBodyScroll(true);
     const [showCancel, setShowCancel] = useState(false);
 
@@ -40,7 +41,25 @@ export const LoadingOverlay: React.FC<Props> = ({ message, onChangeServer, onCan
                 <span className="visually-hidden">Loading...</span>
             </div>
             {message && (
-                <p className="text-white mt-3 fs-5">{message}</p>
+                <p className="text-white mt-3 fs-5 mb-2">{message}</p>
+            )}
+            {progress && progress.total !== undefined && progress.total > 0 && (
+                <div
+                    className="progress mb-2"
+                    style={{ width: '260px', height: '8px', backgroundColor: 'rgba(255, 255, 255, 0.2)' }}
+                    role="progressbar"
+                    aria-valuenow={Math.min(progress.loaded, progress.total)}
+                    aria-valuemin={0}
+                    aria-valuemax={progress.total}
+                >
+                    <div
+                        className="progress-bar bg-warning"
+                        style={{
+                            width: `${Math.min(100, Math.round((progress.loaded / progress.total) * 100))}%`,
+                            transition: 'width 0.2s ease',
+                        }}
+                    />
+                </div>
             )}
             {showCancel && handleAction && (
                 <div className="mt-3">

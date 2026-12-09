@@ -1,6 +1,7 @@
 /* eslint-disable react-refresh/only-export-components */
 import React, { createContext, useContext, useState, useEffect, ReactNode } from 'react';
 import { useAuth } from './AuthContext';
+import { DEFAULT_REQUEST_TIMEOUT_SECONDS } from '../shared/pagination';
 
 interface SettingsContextType {
     autoCollapse: boolean;
@@ -11,6 +12,8 @@ interface SettingsContextType {
     setNavWidth: (value: number) => void;
     connectionTimeout: number;
     setConnectionTimeout: (value: number) => void;
+    requestTimeout: number;
+    setRequestTimeout: (value: number) => void;
     resetSettings: () => void;
 }
 
@@ -70,6 +73,10 @@ export const SettingsProvider: React.FC<{ children: ReactNode }> = ({ children }
         loadScopedSetting(userScope, 'connectionTimeout', 5, allowLegacy)
     );
 
+    const [requestTimeout, setRequestTimeoutState] = useState(() =>
+        loadScopedSetting(userScope, 'requestTimeout', DEFAULT_REQUEST_TIMEOUT_SECONDS, allowLegacy)
+    );
+
     // Reload settings whenever the active Plex profile changes (Admin <-> Managed User)
     useEffect(() => {
         setAutoCollapseState(loadScopedSetting(userScope, 'autoCollapse', false, allowLegacy));
@@ -77,6 +84,14 @@ export const SettingsProvider: React.FC<{ children: ReactNode }> = ({ children }
         setNavWidthState(loadScopedSetting(userScope, 'navWidth', 25, allowLegacy));
         setConnectionTimeoutState(
             loadScopedSetting(userScope, 'connectionTimeout', 5, allowLegacy)
+        );
+        setRequestTimeoutState(
+            loadScopedSetting(
+                userScope,
+                'requestTimeout',
+                DEFAULT_REQUEST_TIMEOUT_SECONDS,
+                allowLegacy
+            )
         );
     }, [userScope, allowLegacy]);
 
@@ -110,11 +125,20 @@ export const SettingsProvider: React.FC<{ children: ReactNode }> = ({ children }
         );
     };
 
+    const setRequestTimeout = (value: number) => {
+        setRequestTimeoutState(value);
+        localStorage.setItem(
+            `pasta_settings_${userScope}_requestTimeout`,
+            JSON.stringify(value)
+        );
+    };
+
     const resetSettings = () => {
         setAutoCollapse(false);
         setMaxListItems(6);
         setNavWidth(25);
         setConnectionTimeout(5);
+        setRequestTimeout(DEFAULT_REQUEST_TIMEOUT_SECONDS);
     };
 
     return (
@@ -128,6 +152,8 @@ export const SettingsProvider: React.FC<{ children: ReactNode }> = ({ children }
                 setNavWidth,
                 connectionTimeout,
                 setConnectionTimeout,
+                requestTimeout,
+                setRequestTimeout,
                 resetSettings,
             }}
         >

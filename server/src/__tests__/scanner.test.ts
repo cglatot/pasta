@@ -7,12 +7,18 @@ import { after, before, describe, it } from 'node:test';
 import { resolveEpisodePartUpdates } from '../../../src/shared/smartMatch.ts';
 import type { PlexMedia, PlexMetadata, PlexPart, PlexStream } from '../../../src/shared/types/plex.ts';
 import { ApiRouter } from '../api/httpServer.ts';
+import { registerMediaRoutes } from '../api/mediaRoutes.ts';
+import { encodeSessionCookie } from '../api/session.ts';
 import {
     catchUpMissedEpisodesSince,
     getStoredEpisodePartId,
     handleTimelineEpisodeFinished,
 } from '../daemon/scanner.ts';
-import { setServerPlexFetchInterceptorForTests } from '../plex/client.ts';
+import {
+    getPmsLibraryItemsPage,
+    getPmsLibraryItemsPaginated,
+    setServerPlexFetchInterceptorForTests,
+} from '../plex/client.ts';
 import {
     encryptToken,
     getOrInitRawSecret,
@@ -287,6 +293,39 @@ describe('PASTA Server Scanner & SmartMatch Simulation Suite', () => {
                                 hidden: 0,
                             },
                         ],
+                    },
+                };
+            }
+
+            // 3b. GET /library/sections/99/all (Paginated 125-item movie library test)
+            if (method === 'GET' && pathname === '/library/sections/99/all') {
+                const total = 125;
+                const start = Number.parseInt(
+                    parsedUrl.searchParams.get('X-Plex-Container-Start') || '0',
+                    10
+                );
+                const size = Number.parseInt(
+                    parsedUrl.searchParams.get('X-Plex-Container-Size') || String(total),
+                    10
+                );
+                const slice: PlexMetadata[] = [];
+                for (let i = start; i < Math.min(start + size, total); i++) {
+                    slice.push({
+                        ratingKey: String(10000 + i),
+                        key: `/library/metadata/${10000 + i}`,
+                        guid: `plex://movie/${10000 + i}`,
+                        type: 'movie',
+                        title: `Test Movie ${i + 1}`,
+                        addedAt: 1700000000 + i,
+                        updatedAt: 1700000000 + i,
+                    });
+                }
+                return {
+                    MediaContainer: {
+                        size: slice.length,
+                        totalSize: total,
+                        offset: start,
+                        Metadata: slice,
                     },
                 };
             }
@@ -791,5 +830,120 @@ describe('PASTA Server Scanner & SmartMatch Simulation Suite', () => {
         } finally {
             rmSync(fakeDistDir, { recursive: true, force: true });
         }
+    });
+
+    it('6. Library Pagination: fetches all pages with progress callbacks and honors AbortSignal', async () => {
+        // Single page helper
+        const firstPage = await getPmsLibraryItemsPage(
+            mockPmsUrl,
+            '99',
+            'test-client',
+            'owner-token',
+            { start: 0, pageSize: 50 }
+        );
+        assert.equal(firstPage.items.length, 50);
+        assert.equal(firstPage.totalSize, 125);
+        assert.equal(firstPage.items[0].ratingKey, '10000');
+
+        // Full paginated loop across 3 pages (50 + 50 + 25 = 125)
+        const progressEvents: Array<{ loaded: number; total?: number }> = [];
+        const allItems = await getPmsLibraryItemsPaginated(
+            mockPmsUrl,
+            '99',
+            'test-client',
+            'owner-token',
+            undefined,
+            {
+                pageSize: 50,
+                onProgress: (loaded, total) => progressEvents.push({ loaded, total }),
+            }
+        );
+
+        assert.equal(allItems.length, 125);
+        assert.equal(allItems[0].ratingKey, '10000');
+        assert.equal(allItems[124].ratingKey, '10124');
+        assert.deepEqual(progressEvents, [
+            { loaded: 50, total: 125 },
+            { loaded: 100, total: 125 },
+            { loaded: 125, total: 125 },
+        ]);
+
+        // Abort mid-pagination after page 1
+        const controller = new AbortController();
+        await assert.rejects(
+            () =>
+                getPmsLibraryItemsPaginated(
+                    mockPmsUrl,
+                    '99',
+                    'test-client',
+                    'owner-token',
+                    undefined,
+                    {
+                        pageSize: 50,
+                        signal: controller.signal,
+                        onProgress: () => controller.abort(),
+                    }
+                ),
+            /aborted/i
+        );
+
+        // Server Mode HTTP route: paginated (?start=&size=) vs legacy full array
+        const router = new ApiRouter();
+        registerMediaRoutes(router);
+        const encryptedOwnerToken = encryptToken('owner-token');
+        const sessionCookieValue = encodeSessionCookie({
+            primaryPlexUserId: 1001,
+            primaryUsername: 'Owner',
+            plexUserId: 1001,
+            uuid: 'owner-uuid',
+            username: 'Owner',
+            title: 'Owner',
+            email: 'owner@example.com',
+            thumb: '',
+            encryptedPrimaryToken: encryptedOwnerToken,
+            encryptedActiveToken: encryptedOwnerToken,
+            activeMachineId: 'machine-1',
+            activeServerUrl: mockPmsUrl,
+            activeServerName: 'Mock PMS',
+            isSharedServer: false,
+            isManagedUser: false,
+            issuedAt: Date.now(),
+        });
+
+        const invokeMediaRoute = async (urlPath: string) => {
+            let body = '';
+            const req = {
+                method: 'GET',
+                url: urlPath,
+                headers: { host: 'localhost', cookie: `pasta_session=${sessionCookieValue}` },
+            } as unknown as IncomingMessage;
+            const res = {
+                statusCode: 200,
+                writableEnded: false,
+                setHeader: () => {},
+                on: () => {},
+                off: () => {},
+                end: (chunk?: string | Buffer) => {
+                    if (chunk) body += chunk.toString();
+                    (res as unknown as { writableEnded: boolean }).writableEnded = true;
+                },
+            } as unknown as ServerResponse;
+
+            await router.handle(req, res, undefined, true, false);
+            return { statusCode: res.statusCode, json: JSON.parse(body) };
+        };
+
+        const pagedRes = await invokeMediaRoute(
+            '/api/media/machine-1/libraries/99/items?start=50&size=50&timeoutMs=30000'
+        );
+        assert.equal(pagedRes.statusCode, 200);
+        assert.equal(pagedRes.json.items.length, 50);
+        assert.equal(pagedRes.json.totalSize, 125);
+        assert.equal(pagedRes.json.items[0].ratingKey, '10050');
+
+        const fullRes = await invokeMediaRoute('/api/media/machine-1/libraries/99/items');
+        assert.equal(fullRes.statusCode, 200);
+        assert.equal(Array.isArray(fullRes.json), true);
+        assert.equal(fullRes.json.length, 125);
     });
 });

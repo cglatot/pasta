@@ -11,6 +11,7 @@ import type {
     EpisodeResult,
     TargetUsersSelection,
 } from '../shared/types/batchTypes';
+import type { LibraryLoadProgressCallback } from '../shared/pagination';
 
 export type PastaExecutionMode = 'client' | 'server';
 export type PastaUserRole = 'owner' | 'admin' | 'user' | null;
@@ -46,6 +47,13 @@ export interface SingleEpisodeUpdateOptions {
     targetUsers?: TargetUsersSelection;
 }
 
+export interface GetLibraryItemsRequestOptions {
+    extraParams?: Record<string, string | number>;
+    timeoutMs?: number;
+    signal?: AbortSignal;
+    onProgress?: LibraryLoadProgressCallback;
+}
+
 export interface BatchUpdateRequest {
     ctx: MediaRequestContext;
     scope: 'season' | 'show' | 'collection' | 'library';
@@ -59,6 +67,7 @@ export interface BatchUpdateRequest {
     fetchChildrenCached?: (ratingKey: string) => Promise<PlexMetadata[]>;
     onInvalidateItem?: (ratingKey: string) => void;
     signal?: AbortSignal;
+    timeoutMs?: number;
 }
 
 export interface IPastaProvider {
@@ -114,7 +123,7 @@ export interface IPastaProvider {
         getLibraryItems: (
             ctx: MediaRequestContext,
             libraryKey: string,
-            extraParams?: Record<string, string | number>
+            options?: GetLibraryItemsRequestOptions
         ) => Promise<PlexMetadata[]>;
         getLibraryCollections: (ctx: MediaRequestContext, libraryKey: string) => Promise<PlexMetadata[]>;
         getCollectionChildren: (ctx: MediaRequestContext, collectionRatingKey: string) => Promise<PlexMetadata[]>;

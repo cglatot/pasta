@@ -8,6 +8,11 @@ import type {
     PlexResource,
     PlexUser,
 } from '../../../src/shared/types/plex.ts';
+import {
+    DEFAULT_REQUEST_TIMEOUT_SECONDS,
+    LIBRARY_ITEMS_PAGE_SIZE,
+    type LibraryLoadProgressCallback,
+} from '../../../src/shared/pagination.ts';
 
 const PLEX_TV_URL = 'https://plex.tv/api/v2';
 const DEFAULT_TIMEOUT = 20000;
@@ -494,9 +499,69 @@ export const getPmsLibraries = async (
     return data.MediaContainer?.Directory || [];
 };
 
+export interface PmsLibraryItemsPageOptions {
+    extraParams?: Record<string, string | number>;
+    start?: number;
+    pageSize?: number;
+    timeoutMs?: number;
+    signal?: AbortSignal;
+}
+
+export interface PmsLibraryItemsPageResult {
+    items: PlexMetadata[];
+    totalSize?: number;
+}
+
+export interface PmsLibraryItemsPaginatedOptions {
+    pageSize?: number;
+    timeoutMs?: number;
+    signal?: AbortSignal;
+    onProgress?: LibraryLoadProgressCallback;
+}
+
 /**
- * Fetches all items in a library section using paginated requests (X-Plex-Container-Size=1000)
- * so large 10,000+ item libraries never time out or drop items.
+ * Fetches a single page of items from a Plex library section using
+ * `X-Plex-Container-Start` and `X-Plex-Container-Size`.
+ */
+export const getPmsLibraryItemsPage = async (
+    serverUrl: string,
+    libraryKey: string,
+    clientIdentifier: string,
+    token: string,
+    options: PmsLibraryItemsPageOptions = {}
+): Promise<PmsLibraryItemsPageResult> => {
+    const {
+        extraParams,
+        start = 0,
+        pageSize = LIBRARY_ITEMS_PAGE_SIZE,
+        timeoutMs = DEFAULT_REQUEST_TIMEOUT_SECONDS * 1000,
+        signal,
+    } = options;
+
+    const data = await serverPlexFetch<PlexMediaContainer<PlexMetadata>>(
+        `${serverUrl}/library/sections/${libraryKey}/all`,
+        {
+            params: {
+                ...extraParams,
+                ...getPmsParams(clientIdentifier, token),
+                'X-Plex-Container-Start': start,
+                'X-Plex-Container-Size': pageSize,
+            },
+            timeout: timeoutMs,
+            signal,
+        }
+    );
+
+    return {
+        items: data.MediaContainer?.Metadata || [],
+        totalSize: data.MediaContainer?.totalSize,
+    };
+};
+
+/**
+ * Fetches all items in a library section using paginated requests
+ * (`X-Plex-Container-Start` / `X-Plex-Container-Size`) so large libraries
+ * never time out or drop items.
  */
 export const getPmsLibraryItemsPaginated = async (
     serverUrl: string,
@@ -504,32 +569,57 @@ export const getPmsLibraryItemsPaginated = async (
     clientIdentifier: string,
     token: string,
     extraParams?: Record<string, string | number>,
-    pageSize: number = 1000
+    pageSizeOrOptions: number | PmsLibraryItemsPaginatedOptions = LIBRARY_ITEMS_PAGE_SIZE
 ): Promise<PlexMetadata[]> => {
+    const opts: PmsLibraryItemsPaginatedOptions =
+        typeof pageSizeOrOptions === 'number'
+            ? { pageSize: pageSizeOrOptions }
+            : pageSizeOrOptions;
+
+    const pageSize = opts.pageSize ?? LIBRARY_ITEMS_PAGE_SIZE;
+    const timeoutMs = opts.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_SECONDS * 1000;
+    const { signal, onProgress } = opts;
+
     const allItems: PlexMetadata[] = [];
+    const seenKeys = new Set<string>();
     let start = 0;
 
     while (true) {
-        const data = await serverPlexFetch<PlexMediaContainer<PlexMetadata>>(
-            `${serverUrl}/library/sections/${libraryKey}/all`,
+        if (signal?.aborted) {
+            throw new Error('Request aborted');
+        }
+
+        const { items: page, totalSize } = await getPmsLibraryItemsPage(
+            serverUrl,
+            libraryKey,
+            clientIdentifier,
+            token,
             {
-                params: {
-                    ...extraParams,
-                    ...getPmsParams(clientIdentifier, token),
-                    'X-Plex-Container-Start': start,
-                    'X-Plex-Container-Size': pageSize,
-                },
-                timeout: 30000,
+                extraParams,
+                start,
+                pageSize,
+                timeoutMs,
+                signal,
             }
         );
 
-        const page = data.MediaContainer?.Metadata || [];
-        if (page.length === 0) break;
+        if (page.length === 0) {
+            if (start === 0) {
+                onProgress?.(0, totalSize ?? 0);
+            }
+            break;
+        }
 
-        allItems.push(...page);
+        for (const item of page) {
+            if (!seenKeys.has(item.ratingKey)) {
+                seenKeys.add(item.ratingKey);
+                allItems.push(item);
+            }
+        }
+
         start += page.length;
+        onProgress?.(allItems.length, totalSize);
 
-        const totalSize = data.MediaContainer?.totalSize;
         if (totalSize !== undefined && start >= totalSize) {
             break;
         }

@@ -1,5 +1,6 @@
 import { useState, useRef, useEffect, useCallback } from 'react';
 import { useAuth } from '../context/AuthContext';
+import { useSettings } from '../context/SettingsContext';
 import { usePastaProvider } from '../providers/PastaProvider';
 import {
     cancelServerBatchJob,
@@ -76,6 +77,7 @@ export const useBatchUpdater = () => {
     const provider = usePastaProvider();
     const isServerMode = provider.mode === 'server';
     const { serverUrl, clientIdentifier, accessToken, machineIdentifier, isAuthenticated } = useAuth();
+    const { requestTimeout } = useSettings();
     const queryClient = useQueryClient();
     const abortControllerRef = useRef<AbortController | null>(null);
     const [activeTargetTitle, setActiveTargetTitle] = useState<string>('');
@@ -239,6 +241,7 @@ export const useBatchUpdater = () => {
                 fetchChildrenCached,
                 onInvalidateItem: invalidateMetadata,
                 signal: abortControllerRef.current.signal,
+                timeoutMs: requestTimeout * 1000,
             });
             setPendingLocalBatchStart(false);
             setBatchModalMinimized(false);
@@ -292,6 +295,7 @@ export const useBatchUpdater = () => {
                 fetchChildrenCached,
                 onInvalidateItem: invalidateMetadata,
                 signal: abortControllerRef.current.signal,
+                timeoutMs: requestTimeout * 1000,
             });
             setPendingLocalBatchStart(false);
             setBatchModalMinimized(false);
@@ -341,6 +345,7 @@ export const useBatchUpdater = () => {
                 fetchChildrenCached,
                 onInvalidateItem: invalidateMetadata,
                 signal: abortControllerRef.current.signal,
+                timeoutMs: requestTimeout * 1000,
             });
             setPendingLocalBatchStart(false);
             setBatchModalMinimized(false);
@@ -390,6 +395,7 @@ export const useBatchUpdater = () => {
                 fetchChildrenCached,
                 onInvalidateItem: invalidateMetadata,
                 signal: abortControllerRef.current.signal,
+                timeoutMs: requestTimeout * 1000,
             });
             setPendingLocalBatchStart(false);
             setBatchModalMinimized(false);

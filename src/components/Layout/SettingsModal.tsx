@@ -17,6 +17,8 @@ export const SettingsModal: React.FC<Props> = ({ show, onClose }) => {
         setNavWidth,
         connectionTimeout,
         setConnectionTimeout,
+        requestTimeout,
+        setRequestTimeout,
         resetSettings
     } = useSettings();
 
@@ -119,6 +121,31 @@ export const SettingsModal: React.FC<Props> = ({ show, onClose }) => {
                             </div>
                             <div className="form-text">
                                 Controls how long PASTA waits when attempting to connect or reconnect to your Plex server (2 - 15 seconds).
+                            </div>
+                        </div>
+
+                        {/* Library Request Timeout Setting */}
+                        <div className="mb-3">
+                            <label htmlFor="requestTimeoutRange" className="form-label fw-bold">
+                                Library Request Timeout
+                            </label>
+                            <div className="d-flex align-items-center">
+                                <input
+                                    type="range"
+                                    className="form-range flex-grow-1 me-3"
+                                    min="15"
+                                    max="120"
+                                    step="5"
+                                    id="requestTimeoutRange"
+                                    value={requestTimeout}
+                                    onChange={(e) => setRequestTimeout(parseInt(e.target.value))}
+                                />
+                                <span className="badge bg-pasta-orange" style={{ minWidth: '45px' }}>
+                                    {requestTimeout}s
+                                </span>
+                            </div>
+                            <div className="form-text">
+                                Controls how long PASTA waits for each page when loading large libraries (15 - 120 seconds).
                             </div>
                         </div>
                     </div>

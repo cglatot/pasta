@@ -170,8 +170,19 @@ export const clientStandaloneProvider: IPastaProvider = {
         getLibraries: async (ctx, timeoutMs) => {
             return getLibraries(ctx.serverUrl!, ctx.clientIdentifier, ctx.token!, timeoutMs);
         },
-        getLibraryItems: async (ctx, libraryKey, extraParams) => {
-            return getLibraryItems(ctx.serverUrl!, libraryKey, ctx.clientIdentifier, ctx.token!, extraParams);
+        getLibraryItems: async (ctx, libraryKey, options) => {
+            return getLibraryItems(
+                ctx.serverUrl!,
+                libraryKey,
+                ctx.clientIdentifier,
+                ctx.token!,
+                options?.extraParams,
+                {
+                    timeout: options?.timeoutMs,
+                    signal: options?.signal,
+                    onProgress: options?.onProgress,
+                }
+            );
         },
         getLibraryCollections: async (ctx, libraryKey) => {
             return getLibraryCollections(ctx.serverUrl!, libraryKey, ctx.clientIdentifier, ctx.token!);

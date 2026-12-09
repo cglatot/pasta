@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useAuth } from '../context/AuthContext';
 import { useSettings } from '../context/SettingsContext';
@@ -16,7 +16,7 @@ import {
 export const useMediaBrowser = () => {
     const queryClient = useQueryClient();
     const { clientIdentifier, accessToken, serverUrl, serverName, machineIdentifier } = useAuth();
-    const { connectionTimeout } = useSettings();
+    const { connectionTimeout, requestTimeout } = useSettings();
 
     // Selection State
     const [selectedLibrary, setSelectedLibrary] = useState<PlexLibrary | null>(null);
@@ -24,15 +24,33 @@ export const useMediaBrowser = () => {
     const [selectedShow, setSelectedShow] = useState<PlexMetadata | null>(null);
     const [selectedSeason, setSelectedSeason] = useState<PlexMetadata | null>(null);
     const [selectedEpisode, setSelectedEpisode] = useState<PlexMetadata | null>(null);
+    const [libraryLoadProgress, setLibraryLoadProgress] = useState<{
+        loaded: number;
+        total?: number;
+    } | null>(null);
+    const activeLibraryKeyRef = useRef<string | undefined>(undefined);
 
     // Reset selection state when serverUrl changes (e.g. reconnect or change server)
     useEffect(() => {
+        activeLibraryKeyRef.current = undefined;
         setSelectedLibrary(null);
         setBrowseModeState('all');
         setSelectedShow(null);
         setSelectedSeason(null);
         setSelectedEpisode(null);
+        setLibraryLoadProgress(null);
     }, [serverUrl]);
+
+    // Sync active library key ref and reset progress when switching libraries or browse modes
+    useEffect(() => {
+        activeLibraryKeyRef.current = selectedLibrary?.key;
+        setLibraryLoadProgress(null);
+    }, [selectedLibrary?.key, browseMode]);
+
+    const handleLibraryProgress = useCallback((loaded: number, total?: number) => {
+        if (!activeLibraryKeyRef.current) return;
+        setLibraryLoadProgress({ loaded, total });
+    }, []);
 
     // Queries
     const librariesQuery = useLibraries(
@@ -49,8 +67,16 @@ export const useMediaBrowser = () => {
         selectedLibrary?.key,
         clientIdentifier,
         accessToken,
-        browseMode === 'all'
+        browseMode === 'all',
+        requestTimeout,
+        handleLibraryProgress
     );
+
+    useEffect(() => {
+        if (!showsQuery.isFetching) {
+            setLibraryLoadProgress(null);
+        }
+    }, [showsQuery.isFetching]);
 
     const collectionsQuery = useLibraryCollections(
         serverUrl,
@@ -154,7 +180,25 @@ export const useMediaBrowser = () => {
         setSelectedShow(null);
         setSelectedSeason(null);
         setSelectedEpisode(null);
+        setLibraryLoadProgress(null);
         await queryClient.resetQueries({ queryKey: plexKeys.all });
+    };
+
+    const retryFailedQuery = async () => {
+        if (showsQuery.isError) {
+            setLibraryLoadProgress(null);
+            await showsQuery.refetch();
+        } else if (collectionsQuery.isError) {
+            await collectionsQuery.refetch();
+        } else if (collectionChildrenQuery.isError) {
+            await collectionChildrenQuery.refetch();
+        } else if (seasonsQuery.isError) {
+            await seasonsQuery.refetch();
+        } else if (episodesQuery.isError) {
+            await episodesQuery.refetch();
+        } else if (detailsQuery.isError) {
+            await detailsQuery.refetch();
+        }
     };
 
     // Loading & Error Aggregation
@@ -252,10 +296,13 @@ export const useMediaBrowser = () => {
         episodes,
         selectedEpisode: activeEpisode,
         loading,
+        isLoadingLibraryItems: showsQuery.isLoading,
+        libraryLoadProgress,
         error: errorMessage,
         isConnectionError,
         isReconnecting,
         handleRetryConnection,
+        retryFailedQuery,
         selectLibrary,
         selectShow,
         selectSeason,
