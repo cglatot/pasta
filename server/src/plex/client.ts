@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import http from 'node:http';
 import https from 'node:https';
 import type {
@@ -16,6 +17,17 @@ import {
 
 const PLEX_TV_URL = 'https://plex.tv/api/v2';
 const DEFAULT_TIMEOUT = 20000;
+
+const SERVER_APP_VERSION: string = (() => {
+    try {
+        const pkg = JSON.parse(
+            readFileSync(new URL('../../../package.json', import.meta.url), 'utf8')
+        ) as { version?: string };
+        return pkg.version ? String(pkg.version).replace(/^v/, '') : '3.1.0';
+    } catch {
+        return '3.1.0';
+    }
+})();
 
 const httpAgent = new http.Agent({ keepAlive: true, maxSockets: 64 });
 const strictHttpsAgent = new https.Agent({ keepAlive: true, maxSockets: 64, rejectUnauthorized: true });
@@ -45,7 +57,7 @@ export interface ServerPlexFetchOptions {
 export const getPlexTvHeaders = (clientIdentifier: string, token?: string): Record<string, string> => {
     const headers: Record<string, string> = {
         'X-Plex-Product': 'PASTA Server',
-        'X-Plex-Version': '3.0.0',
+        'X-Plex-Version': SERVER_APP_VERSION,
         'X-Plex-Platform': 'Node.js',
         'X-Plex-Device': 'PASTA Server',
         'X-Plex-Device-Name': 'PASTA Server',
